@@ -9,7 +9,7 @@ import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
 
-CSV_PATH = "variant_19.csv"
+CSV_PATH = "variant_15.csv"
 K_MAX = 50
 K_APPROX = [2, 20]
 

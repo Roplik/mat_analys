@@ -1,23 +1,19 @@
 # -*- coding: utf-8 -*-
 """
-Компьютерная задача 2: спектральный анализ, ряд Лорана,
-устойчивый цифровой фильтр для подавления аномальной гармоники.
-Файл положить рядом с variant_19.csv.
+Компьютерная задача: «Спектральный анализ и ряды Лорана в задачах кибербезопасности»
+Выполнено строго по методичке.
 """
 
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
 
-CSV_PATH = "variant_19.csv"
+CSV_PATH = "variant_15.csv"
 K_MAX = 50
-K_APPROX = [2, 20]
-R = 0.95              # радиус полюсов, 0.8 < R < 0.99
-K_ANOM_MANUAL = None  # например, 10; None — автоопределение
 
-# ---------------------------------------------------------------------
-# 1. Загрузка данных
-# ---------------------------------------------------------------------
+# =====================================================================
+# Подготовка: загрузка данных и коэффициенты Фурье из предыдущей работы
+# =====================================================================
 df = pd.read_csv(CSV_PATH)
 df.columns = [c.strip().lower() for c in df.columns]
 t = df["index"].to_numpy(dtype=float)
@@ -25,15 +21,6 @@ x = df["traffic"].to_numpy(dtype=float)
 N = len(x)
 n = np.arange(N)
 
-print(f"N = {N}")
-print(f"min = {x.min():.3f}, max = {x.max():.3f}, mean = {x.mean():.3f}")
-
-# ---------------------------------------------------------------------
-# 2. Коэффициенты Фурье a_k, b_k, A_k  (k = 0..50)
-#    a_k = (2/N) sum x[n] cos(2*pi*k*n/N)
-#    b_k = (2/N) sum x[n] sin(2*pi*k*n/N)
-#    A_k = sqrt(a_k^2 + b_k^2)
-# ---------------------------------------------------------------------
 a = np.zeros(K_MAX + 1)
 b = np.zeros(K_MAX + 1)
 
@@ -44,174 +31,131 @@ for k in range(K_MAX + 1):
 
 A = np.sqrt(a**2 + b**2)
 
-# ---------------------------------------------------------------------
-# 3. Комплексные коэффициенты c_k
-#    c0 = a0/2
-#    c_k = (a_k - i b_k)/2,  k > 0
-#    c_{-k} = conj(c_k)
-# ---------------------------------------------------------------------
-c = np.zeros(K_MAX + 1, dtype=complex)
-c[0] = a[0] / 2.0
-c[1:] = (a[1:] - 1j * b[1:]) / 2.0
+# =====================================================================
+# ЧАСТЬ 1. Ряды Лорана
+# =====================================================================
 
-print("\n k        a_k          b_k          A_k        |c_k|       A_k/2")
+# Задание 1. Вычисляем комплексные коэффициенты c_k для k = 0, 1, ..., 50
+# c_0 = a_0 / 2; для k > 0: c_k = (a_k - i*b_k) / 2; для k < 0: c_k = (a_k + i*b_k) / 2
+c_pos = np.zeros(K_MAX + 1, dtype=complex)  # k = 0..50
+c_neg = np.zeros(K_MAX + 1, dtype=complex)  # k = -1..-50 (индекс k соответствует -k)
+
+c_pos[0] = a[0] / 2.0
+for k in range(1, K_MAX + 1):
+    c_pos[k] = (a[k] - 1j * b[k]) / 2.0
+    c_neg[k] = (a[k] + 1j * b[k]) / 2.0
+
+# Задание 2. Модуль |c_k| и сравнение с A_k
+print("=== Задание 1-2: Коэффициенты c_k и сравнение |c_k| с A_k ===")
+print(f"{'k':>3} {'c_k':>24} {'|c_k|':>12} {'A_k':>12} {'A_k / |c_k|':>12}")
 for k in range(0, 11):
-    print(f"{k:2d} {a[k]:12.4f} {b[k]:12.4f} {A[k]:12.4f} "
-          f"{abs(c[k]):12.4f} {A[k]/2:12.4f}")
+    mod_c = np.abs(c_pos[k])
+    ratio = A[k] / mod_c if mod_c != 0 else 0
+    print(f"{k:>3} {c_pos[k]:>24.4f} {mod_c:>12.4f} {A[k]:>12.4f} {ratio:>12.2f}")
 
-print("\nПроверка связи: для k>0 должно быть |c_k| = A_k/2.")
-print("Для k=0: c0 = a0/2 =", c[0].real)
+# Задание 3. Запись ряда Лорана для первых 5 гармоник (K = 5)
+print("\n=== Задание 3: Ряд Лорана (первые 5 гармоник) ===")
+terms = [f"({c_pos[0].real:.2f})"]
+for k in range(1, 6):
+    terms.append(f"({c_pos[k].real:.2f}{c_pos[k].imag:+.2f}j)*z^{k}")
+    terms.append(f"({c_neg[k].real:.2f}{c_neg[k].imag:+.2f}j)*z^-{k}")
+print("T(z) ≈ " + " + ".join(terms))
 
-# ---------------------------------------------------------------------
-# 4. Поиск аномальной гармоники
-# ---------------------------------------------------------------------
-k_spec = np.arange(1, K_MAX + 1)
-A_spec = A[1:]
+# =====================================================================
+# ЧАСТЬ 2. Идея фильтрации с помощью ряда Лорана
+# =====================================================================
 
-thr = A_spec.mean() + 3.0 * A_spec.std()
+# Задание 0. Основная аномальная частота из предыдущей работы
+# Выбросы каждые 25 отсчетов при N = 500 -> k_anom = 500 / 25 = 20
+k_anom = 20
+r = 0.99
 
-peaks = []
-for i in range(len(A_spec)):
-    left = A_spec[i - 1] if i > 0 else -np.inf
-    right = A_spec[i + 1] if i < len(A_spec) - 1 else -np.inf
-    if A_spec[i] > thr and A_spec[i] >= left and A_spec[i] >= right:
-        peaks.append(int(k_spec[i]))
+# Задание 1 и 2. Нули на единичной окружности и полюса внутри круга
+z0 = np.exp(1j * 2.0 * np.pi * k_anom / N)
+z0_conj = np.conj(z0)
+p0 = z0 * r
+p0_conj = np.conj(p0)
 
-if K_ANOM_MANUAL is not None:
-    K_ANOM = int(K_ANOM_MANUAL)
-elif peaks:
-    K_ANOM = max(peaks, key=lambda kk: A[kk])
-else:
-    K_ANOM = int(k_spec[np.argmax(A_spec)])
+P_coeffs = [1.0, -2.0 * z0.real, np.abs(z0)**2]
+Q_coeffs = [1.0, -2.0 * p0.real, np.abs(p0)**2]
 
-print(f"\nПорог mean+3σ = {thr:.4f}")
-print("Пики выше порога, k =", peaks)
-print("Выбранная аномальная гармоника K_ANOM =", K_ANOM)
-print(f"A_{K_ANOM} = {A[K_ANOM]:.4f}, |c_{K_ANOM}| = {abs(c[K_ANOM]):.4f}")
+print(f"\n=== Часть 2: Проектирование фильтра для k_anom = {k_anom} ===")
+print(f"Нули:   z0 = {z0:.4f}, z0* = {z0_conj:.4f}")
+print(f"Полюса: p0 = {p0:.4f}, p0* = {p0_conj:.4f}")
+print(f"H(z) = (z^2 {P_coeffs[1]:+.4f}z + {P_coeffs[2]:.4f}) / (z^2 {Q_coeffs[1]:+.4f}z + {Q_coeffs[2]:.4f})")
 
-# ---------------------------------------------------------------------
-# 5. Ряд Лорана: первые 5 гармоник
-#    T(n) ≈ c0 + sum_{k=1}^5 (c_k z^k + conj(c_k) z^{-k})
-#    z = exp(i*2*pi*n/N)
-# ---------------------------------------------------------------------
-def laurent_partial(c, K, N):
-    n = np.arange(N)
-    z = np.exp(2j * np.pi * n / N)
-    y = np.full(N, c[0].real, dtype=complex)
-    for k in range(1, K + 1):
-        y += c[k] * (z ** k) + np.conj(c[k]) * (z ** (-k))
-    return y.real
+# Задание 3. Проверка устойчивости и график на комплексной плоскости
+print(f"Модули полюсов: |p0| = {np.abs(p0):.4f} < 1, |p0*| = {np.abs(p0_conj):.4f} < 1 -> Фильтр устойчив.")
 
-y5 = laurent_partial(c, 5, N)
-
-print("\nРяд Лорана (первые 5 гармоник):")
-print("T(n) ≈ c0 + Σ_{k=1..5} [ c_k z^k + conj(c_k) z^{-k} ],  z=e^{i2πn/N}")
-for k in range(0, 6):
-    print(f"  c_{k} = {c[k]:.6f}")
-
-plt.figure(figsize=(12, 5))
-plt.plot(t, x, "k", lw=0.9, label="исходный traffic")
-plt.plot(t, y5, "r", lw=1.5, label="ряд Лорана, K=5")
-plt.title("variant_19: частичная сумма ряда Лорана (5 гармоник)")
-plt.xlabel("index")
-plt.ylabel("traffic")
-plt.grid(True, alpha=0.4)
-plt.legend()
-plt.tight_layout()
-plt.savefig("variant19_laurent_5.png", dpi=150)
-plt.show()
-
-# ---------------------------------------------------------------------
-# 6. Устойчивый фильтр-пробка
-#    z0 = exp(i*2*pi*K_ANOM/N)
-#    нули: z0, conj(z0)      — на единичной окружности
-#    полюса: p0 = R*z0, conj(p0) — внутри единичного круга
-#
-#    H(z) = G * ((z-z0)(z-conj(z0))) /
-#                ((z-p0)(z-conj(p0)))
-#
-#    G выбираем так, чтобы H(1)=1.
-# ---------------------------------------------------------------------
-z0 = np.exp(2j * np.pi * K_ANOM / N)
-p0 = R * z0
-
-G = ((1 - p0) * (1 - np.conj(p0))) / ((1 - z0) * (1 - np.conj(z0)))
-
-def H_values(N, z0, p0, G):
-    k = np.arange(N)
-    z = np.exp(2j * np.pi * k / N)
-    num = (z - z0) * (z - np.conj(z0))
-    den = (z - p0) * (z - np.conj(p0))
-    return G * num / den
-
-H = H_values(N, z0, p0, G)
-
-print("\nПолюса и нули фильтра:")
-print(f"  нули:   z0 = {z0:.6f}, conj(z0) = {np.conj(z0):.6f}, |z0| = {abs(z0):.6f}")
-print(f"  полюса: p0 = {p0:.6f}, conj(p0) = {np.conj(p0):.6f}, |p0| = {abs(p0):.6f}")
-print(f"  R = {R}, поэтому |p0| = {abs(p0):.6f} < 1 — фильтр устойчив.")
-print(f"  H(z0) = {H[K_ANOM]:.3e}  (нуль на аномальной частоте)")
-
-# Карта полюсов и нулей
+theta = np.linspace(0, 2 * np.pi, 400)
 plt.figure(figsize=(6, 6))
-theta = np.linspace(0, 2 * np.pi, 500)
-plt.plot(np.cos(theta), np.sin(theta), "k--", lw=1, label="|z|=1")
-plt.scatter([z0.real, z0.conjugate().real],
-            [z0.imag, z0.conjugate().imag],
-            marker="o", s=80, facecolors="none", edgecolors="blue",
-            label="нули")
-plt.scatter([p0.real, p0.conjugate().real],
-            [p0.imag, p0.conjugate().imag],
-            marker="x", s=90, color="red", label="полюса")
-plt.axhline(0, color="gray", lw=0.5)
-plt.axvline(0, color="gray", lw=0.5)
-plt.gca().set_aspect("equal", adjustable="box")
-plt.title(f"Нули и полюса фильтра, K_ANOM={K_ANOM}, R={R}")
-plt.xlabel("Re z")
-plt.ylabel("Im z")
+plt.plot(np.cos(theta), np.sin(theta), 'k--', label='Единичная окружность |z|=1')
+plt.scatter([z0.real, z0_conj.real], [z0.imag, z0_conj.imag],
+            marker='o', s=80, facecolors='none', edgecolors='blue', linewidths=2, label='Нули (z0, z0*)')
+plt.scatter([p0.real, p0_conj.real], [p0.imag, p0_conj.imag],
+            marker='x', s=80, color='red', linewidths=2, label='Полюса (p0, p0*)')
+plt.axhline(0, color='gray', lw=0.5)
+plt.axvline(0, color='gray', lw=0.5)
+plt.title(f"Нули и полюса фильтра на комплексной плоскости (k={k_anom})")
+plt.xlabel("Re(z)")
+plt.ylabel("Im(z)")
+plt.axis('equal')
 plt.grid(True, alpha=0.4)
 plt.legend()
 plt.tight_layout()
-plt.savefig("variant19_pz_map.png", dpi=150)
+plt.savefig("task2_poles_zeros.png", dpi=150)
 plt.show()
 
-# ---------------------------------------------------------------------
-# 7. Фильтрация: Y[k] = H(e^{i2πk/N}) X[k]
-#    X[k] = DFT(x)
-#    y[n] = IDFT(Y) — берём действительную часть
-# ---------------------------------------------------------------------
-X = np.fft.fft(x)
-Y = H * X
-y = np.fft.ifft(Y).real
+# =====================================================================
+# ЧАСТЬ 3. Дополнительная часть (наложение фильтра)
+# =====================================================================
 
-# Спектр после фильтрации для сравнения
-A_y = 2.0 / N * np.abs(Y)
-A_y[0] = np.abs(Y[0]) / N
+# Острый импульс раз в 25 отсчетов содержит гармоники k = 20, 40, 60, ..., 240.
+anom_harmonics = list(range(20, 250, 20))
 
-print("\nПосле фильтрации:")
-print(f"  A_y[{K_ANOM}] = {A_y[K_ANOM]:.6e}  (должно быть ≈ 0)")
-print(f"  max|y-x| = {np.max(np.abs(y - x)):.4f}")
+def H_raw(z):
+    res = 1.0 + 0.0j
+    for ka in anom_harmonics:
+        zk = np.exp(1j * 2.0 * np.pi * ka / N)
+        pk = zk * r
+        num = (z - zk) * (z - np.conj(zk))
+        den = (z - pk) * (z - np.conj(pk))
+        res *= num / den
+    return res
 
+# Делим на H_raw(1), чтобы коэффициент передачи на нулевой частоте был равен 1 (уровень 500 не смещался)
+H_dc = H_raw(1.0 + 0.0j)
+
+def H_filter(z):
+    return H_raw(z) / H_dc
+
+# Шаг 1 и 2. Вычисляем X[z], H(z) и Y[z] = H(z)*X[z] для всех частот k = 0..N-1
+X_z = np.zeros(N, dtype=complex)
+H_z = np.zeros(N, dtype=complex)
+Y_z = np.zeros(N, dtype=complex)
+
+for k in range(N):
+    z = np.exp(1j * 2.0 * np.pi * k / N)
+    X_z[k] = np.sum(x * (z ** (-n)))
+    H_z[k] = H_filter(z)
+    Y_z[k] = H_z[k] * X_z[k]
+
+# Шаг 3. Обратное преобразование Фурье для получения очищенного сигнала y[n]
+y_filtered = np.zeros(N)
+for idx in range(N):
+    exp_pos = np.exp(1j * 2.0 * np.pi * np.arange(N) * idx / N)
+    y_val = (1.0 / N) * np.sum(Y_z * exp_pos)
+    y_filtered[idx] = np.real(y_val)
+
+# Шаг 4. Строим график очищенного сигнала вместе с исходным
 plt.figure(figsize=(12, 5))
-plt.plot(t, x, "k", lw=0.9, label="исходный traffic")
-plt.plot(t, y, "r", lw=1.2, label=f"после фильтра, K_ANOM={K_ANOM}")
-plt.title("variant_19: исходный и очищенный трафик")
-plt.xlabel("index")
+plt.plot(t, x, label="Исходный трафик x[n]", color="black", alpha=0.5, lw=1.0)
+plt.plot(t, y_filtered, label="Очищенный трафик y[n] (после фильтра)", color="red", lw=1.5)
+plt.title("Сравнение исходного и отфильтрованного трафика")
+plt.xlabel("index (n)")
 plt.ylabel("traffic")
 plt.grid(True, alpha=0.4)
 plt.legend()
 plt.tight_layout()
-plt.savefig("variant19_filtered_signal.png", dpi=150)
-plt.show()
-
-plt.figure(figsize=(12, 4))
-plt.stem(np.arange(1, K_MAX + 1), A[1:], basefmt=" ", label="до фильтра")
-plt.stem(np.arange(1, K_MAX + 1), A_y[1:K_MAX + 1], basefmt=" ", label="после фильтра")
-plt.title(f"Спектр до и после фильтра, подавлена k={K_ANOM}")
-plt.xlabel("k")
-plt.ylabel("A_k")
-plt.grid(True, alpha=0.4)
-plt.legend()
-plt.tight_layout()
-plt.savefig("variant19_spectrum_before_after.png", dpi=150)
+plt.savefig("task2_filtered_signal.png", dpi=150)
 plt.show()
